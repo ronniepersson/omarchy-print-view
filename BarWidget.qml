@@ -211,25 +211,41 @@ BarWidget {
     })
   }
 
-  function clearToolpath() { pathQuads = []; pathFaces = []; gpuWalls = []; gpuNormals = []; gpuLines = [] }
+  function clearToolpath() { pathQuads = []; pathFaces = []; gpuWalls = []; gpuNormals = []; gpuLines = []; gpuLineAt = [] }
 
   // The GPU's copy of the bands: six vertices a band (two triangles), and its top edge as a line.
   property var gpuWalls: []
   property var gpuNormals: []
   property var gpuLines: []
+  property var gpuLineAt: []      // where each band's lines start in gpuLines; flat strips have none
 
   WorkerScript {
     id: worker
     source: "ToolpathWorker.js"
     onMessage: function(result) {
       if (result.file !== root.loadedFile || !Array.isArray(result.quads)) return
-      var q = result.quads, faces = [], walls = [], normals = [], lines = []
+      var q = result.quads, faces = [], walls = [], normals = [], lines = [], lineAt = []
+      var up = Qt.vector3d(0, 1, 0), half = 0.225
       for (var i = 0; i + 9 < q.length; i += 10) {
         var x0 = q[i], z0 = q[i + 1], x1 = q[i + 2], z1 = q[i + 3], yb = q[i + 4], yt = q[i + 5]
         if (root.useGpu) {
+          lineAt.push(lines.length)
+          if (yb === yt) {
+            // A flat strip one line wide, centred on the line (see ToolpathWorker.js).
+            var hx = q[i + 6] * half, hz = q[i + 7] * half
+            var a0 = Qt.vector3d(x0 - hx, yt, z0 - hz), a1 = Qt.vector3d(x1 - hx, yt, z1 - hz)
+            var c1 = Qt.vector3d(x1 + hx, yt, z1 + hz), c0 = Qt.vector3d(x0 + hx, yt, z0 + hz)
+            // Wound to face up: with culling off, Qt Quick 3D turns a face's normal around on its back side.
+            if ((z1 - z0) * hx - (x1 - x0) * hz > 0) walls.push(a0, a1, c1, a0, c1, c0)
+            else walls.push(a0, c1, a1, a0, c0, c1)
+            normals.push(up, up, up, up, up, up)
+            continue
+          }
           var b0 = Qt.vector3d(x0, yb, z0), b1 = Qt.vector3d(x1, yb, z1), t1 = Qt.vector3d(x1, yt, z1), t0 = Qt.vector3d(x0, yt, z0)
           var n = Qt.vector3d(q[i + 6], 0, q[i + 7])
-          walls.push(b0, b1, t1, b0, t1, t0)
+          // Wound to face along the normal, out of the part, whichever way the nozzle went.
+          if ((x1 - x0) * q[i + 7] - (z1 - z0) * q[i + 6] > 0) walls.push(b0, b1, t1, b0, t1, t0)
+          else walls.push(b0, t1, b1, b0, t0, t1)
           normals.push(n, n, n, n, n, n)
           lines.push(t0, t1)
         } else {
@@ -241,6 +257,8 @@ BarWidget {
       root.gpuWalls = walls
       root.gpuNormals = normals
       root.gpuLines = lines
+      lineAt.push(lines.length)
+      root.gpuLineAt = lineAt
       var size = result.size || [0, 0, 0]
       root.modelHeight = root.num(size[2], 1e4)
       root.modelSize = Math.max(1, root.num(size[0], 1e4), root.num(size[1], 1e4), root.modelHeight)
@@ -284,7 +302,7 @@ BarWidget {
         scene.printedNormals = gpuNormals.slice(0, 6 * start)
         scene.currentPositions = gpuWalls.slice(6 * start, 6 * k)
         scene.currentNormals = gpuNormals.slice(6 * start, 6 * k)
-        scene.restPositions = gpuLines.slice(2 * k)
+        scene.restPositions = gpuLines.slice(gpuLineAt[k] || 0)
         scene.restNormals = []
         return
       }

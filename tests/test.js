@@ -32,7 +32,15 @@ assert.equal(r.quads.length, 20) // two bands, ten numbers each
 assert.equal(g.slice(0, r.quads[8]).split("\n").at(-2), "G1 X10 Y10 E1") // byte offset of the band's last line
 assert.equal(r.quads[4], -0.1); assert.equal(r.quads[5], 0.1) // one 0.2 mm layer, centred on its height
 // Straight runs on one layer join into one band
-assert.equal(parseGcode("M83\nG1 Z0.2\nG1 X1 Y0 E1\nG1 X2 Y0 E1\nG1 X3 Y0 E1\n").quads.length, 10)
+assert.equal(parseGcode("M83\nG1 Z0.2\nG1 X1 Y0 E1\nG1 X2 Y0 E1\nG1 X3 Y0 E1\n", 70).quads.length, 10)
+// The GPU gets each wall's top as a flat strip, and top skins as flat strips alone
+{
+  const r = parseGcode("M83\nG1 Z0.2\n;TYPE:Outer wall\nG1 X1 Y0 E1\n;TYPE:Top surface\nG1 X1 Y1 E1\n;TYPE:Sparse infill\nG1 X0 Y1 E1\n", 0)
+  assert.equal(r.quads.length, 30)
+  assert.ok(r.quads[4] < r.quads[5])            // the wall
+  assert.equal(r.quads[14], r.quads[15])        // its top
+  assert.equal(r.quads[24], r.quads[25])        // the top skin, and no infill
+}
 assert.equal(parseGcode("G1 X1 Y1 E1\nG1 X2 Y2 E2\nG1 X3 Y3 E2\n").segments, 2) // absolute E: the last move does not extrude
 
 // Mesh split
@@ -40,4 +48,15 @@ const tri = [0, 0, 0, 10, 0, 0, 0, 0, 10]
 const s = C.split(tri, 10, 5)
 assert.ok(s.printed.positions.length > 0 && s.rest.positions.length > 0)
 assert.equal(Math.max(...s.printed.positions.filter((_, i) => i % 3 === 1)), 0) // y = cut - height/2
+// Walls face out of the part whichever way they were printed: a 10 mm square, once each way
+{
+  const sq = (pts) => "M83\nG1 Z0.2\n;TYPE:Outer wall\nG1 X" + pts[0][0] + " Y" + pts[0][1] + "\n" + pts.slice(1).map(p => "G1 X" + p[0] + " Y" + p[1] + " E1\n").join("")
+  for (const pts of [[[0,0],[10,0],[10,10],[0,10],[0,0]], [[0,0],[0,10],[10,10],[10,0],[0,0]]]) {
+    const r = parseGcode(sq(pts), 70)
+    for (let i = 0; i < r.quads.length; i += 10) {
+      const mx = (r.quads[i] + r.quads[i + 2]) / 2, mz = (r.quads[i + 1] + r.quads[i + 3]) / 2
+      assert.ok(mx * r.quads[i + 6] + mz * r.quads[i + 7] > 0, "normal points out")
+    }
+  }
+}
 console.log("ok")

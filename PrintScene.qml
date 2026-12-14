@@ -39,10 +39,14 @@ View3D {
     eulerRotation.x: -28
     clipNear: 0.5
     clipFar: 100000
+
+    // On the camera, from up and to the left, so whatever faces the viewer is lit as the part turns.
+    DirectionalLight { eulerRotation.x: -20; eulerRotation.y: -45; brightness: 0.75 }
   }
 
-  DirectionalLight { eulerRotation.x: -50; eulerRotation.y: -35; brightness: 1.15 }
-  DirectionalLight { eulerRotation.x: -10; eulerRotation.y: 145; brightness: 0.45 }
+  // From above for the tops, and a faint fill so no side goes black.
+  DirectionalLight { eulerRotation.x: -80; brightness: 0.35 }
+  DirectionalLight { eulerRotation.x: -10; eulerRotation.y: 60; brightness: 0.2 }
 
   Node {
     // Constant motion, so linear; still when animations are off.
