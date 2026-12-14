@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "id": "ronnie.print-view",
+  "name": "Print view",
+  "version": "1.1.0",
+  "author": "ronnie",
+  "description": "Shows a 3D printer's progress in the bar and the print in 3D: real toolpaths for Klipper (Moonraker), the model filled to the current layer for Creality K1 (spool)",
+  "kinds": [
+    "bar-widget"
+  ],
+  "entryPoints": {
+    "barWidget": "BarWidget.qml"
+  },
+  "barWidget": {
+    "displayName": "Print view",
+    "description": "3D printer progress with a live 3D view (Klipper/Moonraker or Creality K1 via spool)",
+    "category": "Tools",
+    "allowMultiple": false,
+    "defaultSection": "right"
+  }
+}

@@ -1,0 +1,127 @@
+// Turns G-code into line segments for the 3D view, off the shell's main thread.
+//
+// Keeps the outer walls when the slicer marks features (Orca, PrusaSlicer, SuperSlicer, Cura), and every
+// extrusion when it does not. Each segment carries the byte offset of the line that ends it, so the view
+// can split it at the printer's file position: what is printed and what is still to come.
+//
+// Returns flat positions (six numbers a segment) in Qt Quick 3D's axes, Y up, centred on X and Z, the
+// model's middle height at the origin.
+
+var OUTER = /^(outer wall|external perimeter|wall-outer|perimeter-outer|ext[a-z ]*perimeter)$/i
+var MAX_SEGMENTS = 150000
+
+function utf8Length(line) {
+  var n = line.length
+  for (var i = 0; i < line.length; i++) {
+    var c = line.charCodeAt(i)
+    if (c > 0x7f) n += c > 0x7ff ? (c >= 0xd800 && c <= 0xdbff ? 1 : 2) : 1
+  }
+  return n
+}
+
+function parseGcode(text) {
+  var segs = { all: [], outer: [] } // [x0, y0, z0, x1, y1, z1, offset]
+  var x = 0, y = 0, z = 0, e = 0
+  var absPos = true, absE = true
+  var outer = false, typed = false
+  var offset = 0
+  var start = 0
+  var len = text.length
+  while (start < len) {
+    var end = text.indexOf("\n", start)
+    if (end < 0) end = len
+    var line = text.substring(start, end)
+    start = end + 1
+    offset += utf8Length(line) + 1
+
+    var c0 = line.charCodeAt(0)
+    if (c0 === 59) { // ';'
+      var m = /^;\s*(?:TYPE|FEATURE)\s*:\s*(.+?)\s*$/.exec(line)
+      if (m) { typed = true; outer = OUTER.test(m[1]) }
+      continue
+    }
+    var semi = line.indexOf(";")
+    var code = (semi >= 0 ? line.substring(0, semi) : line).trim().toUpperCase()
+    if (code === "") continue
+    var words = code.split(/\s+/)
+    var cmd = words[0]
+    if (cmd === "G90") { absPos = true; absE = true; continue }
+    if (cmd === "G91") { absPos = false; absE = false; continue }
+    if (cmd === "M82") { absE = true; continue }
+    if (cmd === "M83") { absE = false; continue }
+    var move = cmd === "G0" || cmd === "G1" || cmd === "G2" || cmd === "G3"
+    if (!move && cmd !== "G92") continue
+
+    var nx = x, ny = y, nz = z, ne = e, hasE = false, de = 0
+    for (var w = 1; w < words.length; w++) {
+      var axis = words[w].charAt(0)
+      var v = parseFloat(words[w].substring(1))
+      if (!isFinite(v)) continue
+      if (cmd === "G92") {
+        if (axis === "X") nx = v
+        else if (axis === "Y") ny = v
+        else if (axis === "Z") nz = v
+        else if (axis === "E") ne = v
+        continue
+      }
+      if (axis === "X") nx = absPos ? v : x + v
+      else if (axis === "Y") ny = absPos ? v : y + v
+      else if (axis === "Z") nz = absPos ? v : z + v
+      else if (axis === "E") { hasE = true; de = absE ? v - e : v; ne = absE ? v : e + v }
+    }
+    if (move && hasE && de > 1e-5 && (nx !== x || ny !== y) && nz === z) {
+      var seg = [x, y, z, nx, ny, nz, offset]
+      segs.all.push(seg)
+      if (outer) segs.outer.push(seg)
+    }
+    x = nx; y = ny; z = nz; e = ne
+  }
+
+  var list = typed && segs.outer.length > 0 ? segs.outer : segs.all
+  // Joins short pieces that continue each other on the same layer, as arcs and curves come out.
+  var merged = []
+  for (var i = 0; i < list.length; i++) {
+    var s = list[i]
+    var p = merged.length ? merged[merged.length - 1] : null
+    var dx = s[3] - s[0], dy = s[4] - s[1]
+    if (p && p[3] === s[0] && p[4] === s[1] && p[5] === s[2] && dx * dx + dy * dy < 0.36) {
+      p[3] = s[3]; p[4] = s[4]; p[6] = s[6]
+    } else {
+      merged.push(s.slice())
+    }
+  }
+  if (merged.length > MAX_SEGMENTS) {
+    var step = Math.ceil(merged.length / MAX_SEGMENTS)
+    merged = merged.filter(function(_, i) { return i % step === 0 })
+  }
+  if (merged.length === 0) return { segments: 0, positions: [], offsets: [], size: [0, 0, 0] }
+
+  var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, maxZ = 0
+  for (i = 0; i < merged.length; i++) {
+    s = merged[i]
+    minX = Math.min(minX, s[0], s[3]); maxX = Math.max(maxX, s[0], s[3])
+    minY = Math.min(minY, s[1], s[4]); maxY = Math.max(maxY, s[1], s[4])
+    maxZ = Math.max(maxZ, s[2])
+  }
+  var cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, mid = maxZ / 2
+  var positions = new Array(merged.length * 6)
+  var offsets = new Array(merged.length)
+  for (i = 0; i < merged.length; i++) {
+    s = merged[i]
+    var o = i * 6
+    positions[o] = s[0] - cx; positions[o + 1] = s[2] - mid; positions[o + 2] = cy - s[1]
+    positions[o + 3] = s[3] - cx; positions[o + 4] = s[5] - mid; positions[o + 5] = cy - s[4]
+    offsets[i] = s[6]
+  }
+  return { segments: merged.length, positions: positions, offsets: offsets, size: [maxX - minX, maxY - minY, maxZ] }
+}
+
+if (typeof WorkerScript !== "undefined") {
+  WorkerScript.onMessage = function(msg) {
+    var result
+    try { result = parseGcode(String(msg.text || "")) } catch (err) { result = { segments: 0, positions: [], offsets: [], size: [0, 0, 0] } }
+    result.file = msg.file
+    WorkerScript.sendMessage(result)
+  }
+}
+if (typeof module !== "undefined") module.exports = { parseGcode: parseGcode }

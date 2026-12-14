@@ -1,0 +1,26 @@
+{
+  "tooltip.idle": "3D printer: idle",
+  "tooltip.printing": "3D printer: %1, %2% done, %3 min left",
+  "tooltip.offline": "3D printer: not reachable",
+  "state.idle": "Idle",
+  "state.printing": "Printing",
+  "state.paused": "Paused",
+  "state.finished": "Finished",
+  "state.stopped": "Stopped",
+  "state.unknown": "Unknown state",
+  "offline": "The printer is not reachable",
+  "layer": "Layer %1 of %2",
+  "left": {
+    "one": "%1 minute left",
+    "other": "%1 minutes left"
+  },
+  "nozzle": "Nozzle %1 / %2 °C",
+  "bed": "Bed %1 / %2 °C",
+  "no-model": "The model for this print was not found. spool looks in its model_dirs setting.",
+  "no-job": "Nothing is printing",
+  "tooltip.unconfigured": "3D printer: not set up",
+  "state.error": "Error",
+  "unconfigured": "Set \"moonrakerUrl\" for this widget in ~/.config/omarchy/shell.json (Klipper), or install spool (Creality K1).",
+  "no-3d": "The 3D view needs Qt Quick 3D (the qt6-quick3d package).",
+  "error.code": "Printer error %1"
+}

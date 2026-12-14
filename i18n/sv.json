@@ -1,0 +1,26 @@
+{
+  "tooltip.idle": "3D-skrivare: ledig",
+  "tooltip.printing": "3D-skrivare: %1, %2 % klart, %3 min kvar",
+  "tooltip.offline": "3D-skrivare: nås inte",
+  "state.idle": "Ledig",
+  "state.printing": "Skriver ut",
+  "state.paused": "Pausad",
+  "state.finished": "Klar",
+  "state.stopped": "Stoppad",
+  "state.unknown": "Okänt läge",
+  "offline": "Skrivaren nås inte",
+  "layer": "Lager %1 av %2",
+  "left": {
+    "one": "%1 minut kvar",
+    "other": "%1 minuter kvar"
+  },
+  "nozzle": "Munstycke %1 / %2 °C",
+  "bed": "Bädd %1 / %2 °C",
+  "no-model": "Hittade inte modellen för utskriften. spool letar i inställningen model_dirs.",
+  "no-job": "Inget skrivs ut",
+  "tooltip.unconfigured": "3D-skrivare: inte inställd",
+  "state.error": "Fel",
+  "unconfigured": "Ange \"moonrakerUrl\" för den här widgeten i ~/.config/omarchy/shell.json (Klipper), eller installera spool (Creality K1).",
+  "no-3d": "3D-vyn kräver Qt Quick 3D (paketet qt6-quick3d).",
+  "error.code": "Skrivarfel %1"
+}
