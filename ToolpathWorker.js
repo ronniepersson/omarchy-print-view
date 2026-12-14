@@ -4,11 +4,13 @@
 // extrusion when it does not. Each segment carries the byte offset of the line that ends it, so the view
 // can split it at the printer's file position: what is printed and what is still to come.
 //
-// Returns flat positions (six numbers a segment) in Qt Quick 3D's axes, Y up, centred on X and Z, the
-// model's middle height at the origin.
+// Returns, in Qt Quick 3D's axes (Y up, centred on X and Z, the model's middle height at the origin):
+//   walls: each segment as an upright band one layer high, two triangles (18 numbers) with normals,
+//   lines: each segment as a line (6 numbers),
+//   offsets: the byte offset ending each segment, layers: the layer each segment is on.
 
 var OUTER = /^(outer wall|external perimeter|wall-outer|perimeter-outer|ext[a-z ]*perimeter)$/i
-var MAX_SEGMENTS = 150000
+var MAX_SEGMENTS = 80000
 
 function utf8Length(line) {
   var n = line.length
@@ -94,7 +96,7 @@ function parseGcode(text) {
     var step = Math.ceil(merged.length / MAX_SEGMENTS)
     merged = merged.filter(function(_, i) { return i % step === 0 })
   }
-  if (merged.length === 0) return { segments: 0, positions: [], offsets: [], size: [0, 0, 0] }
+  if (merged.length === 0) return { segments: 0, walls: [], normals: [], lines: [], offsets: [], layers: [], size: [0, 0, 0] }
 
   var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, maxZ = 0
   for (i = 0; i < merged.length; i++) {
@@ -104,22 +106,40 @@ function parseGcode(text) {
     maxZ = Math.max(maxZ, s[2])
   }
   var cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, mid = maxZ / 2
-  var positions = new Array(merged.length * 6)
-  var offsets = new Array(merged.length)
-  for (i = 0; i < merged.length; i++) {
+  var count = merged.length
+  var walls = new Array(count * 18), normals = new Array(count * 18), lines = new Array(count * 6)
+  var offsets = new Array(count), layers = new Array(count)
+  var layer = -1, layerZ = NaN, below = 0
+  for (i = 0; i < count; i++) {
     s = merged[i]
-    var o = i * 6
-    positions[o] = s[0] - cx; positions[o + 1] = s[2] - mid; positions[o + 2] = cy - s[1]
-    positions[o + 3] = s[3] - cx; positions[o + 4] = s[5] - mid; positions[o + 5] = cy - s[4]
+    if (s[2] !== layerZ) {
+      // A new layer: its height is the step from the one below, the first layer's its own Z.
+      if (s[2] > layerZ || isNaN(layerZ)) below = isNaN(layerZ) ? 0 : layerZ
+      layerZ = s[2]; layer++
+    }
+    var h = Math.max(0.05, Math.min(1, layerZ - below))
+    var x0 = s[0] - cx, z0 = cy - s[1], x1 = s[3] - cx, z1 = cy - s[4]
+    var top = s[2] - mid, bottom = top - h
+    var dx = x1 - x0, dz = z1 - z0, l = Math.sqrt(dx * dx + dz * dz) || 1
+    var nx = -dz / l, nz = dx / l
+    var q = [x0, bottom, z0, x1, bottom, z1, x1, top, z1, x0, bottom, z0, x1, top, z1, x0, top, z0]
+    for (var k = 0; k < 18; k++) {
+      walls[i * 18 + k] = q[k]
+      normals[i * 18 + k] = k % 3 === 0 ? nx : (k % 3 === 1 ? 0 : nz)
+    }
+    lines[i * 6] = x0; lines[i * 6 + 1] = top; lines[i * 6 + 2] = z0
+    lines[i * 6 + 3] = x1; lines[i * 6 + 4] = top; lines[i * 6 + 5] = z1
     offsets[i] = s[6]
+    layers[i] = layer
   }
-  return { segments: merged.length, positions: positions, offsets: offsets, size: [maxX - minX, maxY - minY, maxZ] }
+  return { segments: count, walls: walls, normals: normals, lines: lines, offsets: offsets, layers: layers,
+           size: [maxX - minX, maxY - minY, maxZ] }
 }
 
 if (typeof WorkerScript !== "undefined") {
   WorkerScript.onMessage = function(msg) {
     var result
-    try { result = parseGcode(String(msg.text || "")) } catch (err) { result = { segments: 0, positions: [], offsets: [], size: [0, 0, 0] } }
+    try { result = parseGcode(String(msg.text || "")) } catch (err) { result = { segments: 0, walls: [], normals: [], lines: [], offsets: [], layers: [], size: [0, 0, 0] } }
     result.file = msg.file
     WorkerScript.sendMessage(result)
   }

@@ -52,8 +52,11 @@ BarWidget {
   property real modelHeight: 0
   property var triangles: []        // mesh: flat triangles from spool
   property string meshPath: ""
-  property var pathVectors: []      // toolpath: two vectors a segment
+  property var pathWalls: []        // toolpath: six vertices a segment, an upright band one layer high
+  property var pathNormals: []
+  property var pathLines: []        // toolpath: two vertices a segment
   property var pathOffsets: []      // toolpath: byte offset ending each segment
+  property var pathLayers: []       // toolpath: layer of each segment
   property real filePosition: 0
   property string loadedFile: ""    // the file the toolpath and metadata belong to
   property var fileMeta: null
@@ -174,7 +177,7 @@ BarWidget {
       var file = st && st.print_stats ? String(st.print_stats.filename || "") : ""
       if (reply && file !== loadedFile) {
         // A new job: its metadata first, then its toolpath.
-        loadedFile = file; fileMeta = null; pathVectors = []; pathOffsets = []
+        loadedFile = file; fileMeta = null; clearToolpath()
         if (file !== "") {
           get(Moonraker.metadataUrl(base, file), function(metaText) {
             var meta
@@ -202,15 +205,21 @@ BarWidget {
     })
   }
 
+  function clearToolpath() { pathWalls = []; pathNormals = []; pathLines = []; pathOffsets = []; pathLayers = [] }
+
   WorkerScript {
     id: worker
     source: "ToolpathWorker.js"
     onMessage: function(result) {
-      if (result.file !== root.loadedFile || !Array.isArray(result.positions)) return
-      root.pathVectors = root.toVectors(result.positions)
+      if (result.file !== root.loadedFile || !Array.isArray(result.walls)) return
+      root.pathWalls = root.toVectors(result.walls)
+      root.pathNormals = root.toVectors(result.normals)
+      root.pathLines = root.toVectors(result.lines)
       root.pathOffsets = result.offsets
+      root.pathLayers = result.layers
       var size = result.size || [0, 0, 0]
-      root.modelSize = Math.max(1, root.num(size[0], 1e4), root.num(size[1], 1e4), root.num(size[2], 1e4))
+      root.modelHeight = root.num(size[2], 1e4)
+      root.modelSize = Math.max(1, root.num(size[0], 1e4), root.num(size[1], 1e4), root.modelHeight)
       root.rebuild()
     }
   }
@@ -239,12 +248,24 @@ BarWidget {
     if (!popupOpen || !scene) return
     if (viewKind === "toolpath") {
       var k = showsJob ? (printerState === "finished" ? pathOffsets.length : printedSegments()) : 0
-      scene.lines = true
-      scene.printedPositions = pathVectors.slice(0, 2 * k)
-      scene.restPositions = pathVectors.slice(2 * k)
+      // The freshest layers, highlighted: the one being printed and the four below it, about a millimetre,
+      // since a single layer is too thin to see.
+      var layerStart = k
+      if (jobActive && k > 0) {
+        var lowest = pathLayers[k - 1] - 4
+        while (layerStart > 0 && pathLayers[layerStart - 1] >= lowest) layerStart--
+      }
+      scene.restAsLines = true
+      scene.printedPositions = pathWalls.slice(0, 6 * layerStart)
+      scene.printedNormals = pathNormals.slice(0, 6 * layerStart)
+      scene.currentPositions = pathWalls.slice(6 * layerStart, 6 * k)
+      scene.currentNormals = pathNormals.slice(6 * layerStart, 6 * k)
+      scene.restPositions = pathLines.slice(2 * k)
     } else if (viewKind === "mesh" && triangles.length > 0) {
       var parts = MeshClip.split(triangles, modelHeight, showsJob ? cutHeight : 0)
-      scene.lines = false
+      scene.restAsLines = false
+      scene.currentPositions = []
+      scene.currentNormals = []
       scene.printedPositions = toVectors(parts.printed.positions)
       scene.printedNormals = toVectors(parts.printed.normals)
       scene.restPositions = toVectors(parts.rest.positions)
@@ -252,11 +273,11 @@ BarWidget {
     }
   }
 
-  readonly property bool hasGeometry: viewKind === "toolpath" ? pathVectors.length > 0 : triangles.length > 0
+  readonly property bool hasGeometry: viewKind === "toolpath" ? pathWalls.length > 0 : triangles.length > 0
 
   onCutHeightChanged: if (viewKind === "mesh") rebuild()
   onPopupOpenChanged: if (popupOpen) { refresh(); rebuild() }
-  onSourceChanged: { printerState = "offline"; loadedFile = ""; pathVectors = []; triangles = []; meshPath = ""; refresh() }
+  onSourceChanged: { printerState = "offline"; loadedFile = ""; clearToolpath(); triangles = []; meshPath = ""; refresh() }
 
   function refresh() {
     if (source === "moonraker") pollMoonraker()
@@ -328,7 +349,9 @@ BarWidget {
         onLoaded: {
           item.accent = Qt.binding(function() { return Commons.Color.accent })
           item.ghost = Qt.binding(function() { return Commons.Color.popups.text })
+          item.highlight = Qt.binding(function() { return Commons.Color.popups.text })
           item.modelSize = Qt.binding(function() { return root.modelSize })
+          item.modelHeight = Qt.binding(function() { return root.modelHeight })
           item.spinning = Qt.binding(function() { return root.popupOpen && sceneLoader.visible })
           root.rebuild()
         }
