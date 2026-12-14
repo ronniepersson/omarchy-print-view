@@ -23,6 +23,8 @@ BarWidget {
   // Settings. Plain properties, so a preview can set them.
   property string moonrakerUrl: Moonraker.baseUrl(setting("moonrakerUrl", ""))
   property string moonrakerApiKey: String(setting("moonrakerApiKey", "")).slice(0, 200)
+  // "gpu" draws with Qt Quick 3D; anything else on a canvas, which needs nothing installed.
+  property bool useGpu: setting("renderer", "canvas") === "gpu"
   property string spoolPath: String(setting("spoolPath", (Quickshell.env("HOME") || "") + "/.local/bin/spool"))
 
   property bool spoolFound: false
@@ -64,6 +66,13 @@ BarWidget {
   readonly property real cutHeight: totalLayers > 0 ? modelHeight * Math.min(1, currentLayer / totalLayers) : 0
 
   function close() { popupOpen = false }
+
+
+  // Opens and closes the card from the command line: quickshell ipc call ronnie.print-view toggle
+  IpcHandler {
+    target: "ronnie.print-view"
+    function toggle(): void { root.popupOpen = !root.popupOpen }
+  }
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
@@ -198,24 +207,40 @@ BarWidget {
     var size = num(fileMeta && fileMeta.size, 1e12)
     if (size <= 0 || size > 64 * 1024 * 1024) return
     get(Moonraker.fileUrl(base, file), function(text) {
-      if (text !== null && file === root.loadedFile) worker.sendMessage({ text: text, file: file })
+      if (text !== null && file === root.loadedFile) worker.sendMessage({ text: text, file: file, maxBands: root.useGpu ? 0 : 70 })
     })
   }
 
-  function clearToolpath() { pathQuads = []; pathFaces = [] }
+  function clearToolpath() { pathQuads = []; pathFaces = []; gpuWalls = []; gpuNormals = []; gpuLines = [] }
+
+  // The GPU's copy of the bands: six vertices a band (two triangles), and its top edge as a line.
+  property var gpuWalls: []
+  property var gpuNormals: []
+  property var gpuLines: []
 
   WorkerScript {
     id: worker
     source: "ToolpathWorker.js"
     onMessage: function(result) {
       if (result.file !== root.loadedFile || !Array.isArray(result.quads)) return
-      var q = result.quads, faces = []
+      var q = result.quads, faces = [], walls = [], normals = [], lines = []
       for (var i = 0; i + 9 < q.length; i += 10) {
-        faces.push({ v: [q[i], q[i + 4], q[i + 1], q[i + 2], q[i + 4], q[i + 3], q[i + 2], q[i + 5], q[i + 3], q[i], q[i + 5], q[i + 1]],
-                     n: [q[i + 6], 0, q[i + 7]] })
+        var x0 = q[i], z0 = q[i + 1], x1 = q[i + 2], z1 = q[i + 3], yb = q[i + 4], yt = q[i + 5]
+        if (root.useGpu) {
+          var b0 = Qt.vector3d(x0, yb, z0), b1 = Qt.vector3d(x1, yb, z1), t1 = Qt.vector3d(x1, yt, z1), t0 = Qt.vector3d(x0, yt, z0)
+          var n = Qt.vector3d(q[i + 6], 0, q[i + 7])
+          walls.push(b0, b1, t1, b0, t1, t0)
+          normals.push(n, n, n, n, n, n)
+          lines.push(t0, t1)
+        } else {
+          faces.push({ v: [x0, yb, z0, x1, yb, z1, x1, yt, z1, x0, yt, z0], n: [q[i + 6], 0, q[i + 7]] })
+        }
       }
       root.pathQuads = q
-      root.pathFaces = faces
+      root.pathFaces = root.useGpu ? new Array(q.length / 10) : faces
+      root.gpuWalls = walls
+      root.gpuNormals = normals
+      root.gpuLines = lines
       var size = result.size || [0, 0, 0]
       root.modelHeight = root.num(size[2], 1e4)
       root.modelSize = Math.max(1, root.num(size[0], 1e4), root.num(size[1], 1e4), root.modelHeight)
@@ -236,6 +261,12 @@ BarWidget {
     return lo
   }
 
+  function toVectors(flat) {
+    var out = new Array(Math.floor(flat.length / 3))
+    for (var i = 0, j = 0; j < out.length; i += 3, j++) out[j] = Qt.vector3d(flat[i], flat[i + 1], flat[i + 2])
+    return out
+  }
+
   function rebuild() {
     if (!popupOpen) return
     if (viewKind === "toolpath") {
@@ -243,12 +274,38 @@ BarWidget {
       var k = showsJob ? (printerState === "finished" ? n : printedBands()) : 0
       // The freshest bands, about a millimetre: those on the newest printed layer and the four below it.
       var fresh = jobActive && k > 0 ? pathQuads[(k - 1) * 10 + 9] - 4 : Infinity
+      if (useGpu) {
+        var scene = sceneLoader.item
+        if (!scene) return
+        var start = k
+        while (start > 0 && pathQuads[(start - 1) * 10 + 9] >= fresh) start--
+        scene.restAsLines = true
+        scene.printedPositions = gpuWalls.slice(0, 6 * start)
+        scene.printedNormals = gpuNormals.slice(0, 6 * start)
+        scene.currentPositions = gpuWalls.slice(6 * start, 6 * k)
+        scene.currentNormals = gpuNormals.slice(6 * start, 6 * k)
+        scene.restPositions = gpuLines.slice(2 * k)
+        scene.restNormals = []
+        return
+      }
       var kinds = new Array(n)
       for (var i = 0; i < n; i++) kinds[i] = i >= k ? 2 : (pathQuads[i * 10 + 9] >= fresh ? 1 : 0)
       printCanvas.faces = pathFaces
       printCanvas.kinds = kinds
     } else if (viewKind === "mesh" && triangles.length > 0) {
       var parts = MeshClip.split(triangles, modelHeight, showsJob ? cutHeight : 0)
+      if (useGpu) {
+        var meshScene = sceneLoader.item
+        if (!meshScene) return
+        meshScene.restAsLines = false
+        meshScene.printedPositions = toVectors(parts.printed.positions)
+        meshScene.printedNormals = toVectors(parts.printed.normals)
+        meshScene.currentPositions = []
+        meshScene.currentNormals = []
+        meshScene.restPositions = toVectors(parts.rest.positions)
+        meshScene.restNormals = toVectors(parts.rest.normals)
+        return
+      }
       var faces = [], meshKinds = []
       function add(part, kind) {
         for (var t = 0; t + 8 < part.positions.length; t += 9) {
@@ -266,7 +323,9 @@ BarWidget {
   readonly property bool hasGeometry: viewKind === "toolpath" ? pathFaces.length > 0 : triangles.length > 0
 
   onCutHeightChanged: if (viewKind === "mesh") rebuild()
-  onPopupOpenChanged: if (popupOpen) { refresh(); rebuild() }
+  onPopupOpenChanged: if (popupOpen) { refresh(); Qt.callLater(rebuild) }
+  // The other renderer wants the toolpath at another detail: fetch it again.
+  onUseGpuChanged: { loadedFile = ""; clearToolpath(); refresh() }
   onSourceChanged: { printerState = "offline"; loadedFile = ""; clearToolpath(); triangles = []; meshPath = ""; refresh() }
 
   function refresh() {
@@ -329,10 +388,28 @@ BarWidget {
         font.bold: true
       }
 
+      Loader {
+        id: sceneLoader
+        width: parent.width
+        active: root.popupOpen && root.useGpu
+        visible: root.useGpu && status === Loader.Ready && root.hasGeometry && root.printerState !== "offline"
+        height: visible ? Style.space(240) : 0
+        source: "PrintScene.qml"
+        onLoaded: {
+          item.accent = Qt.binding(function() { return Commons.Color.accent })
+          item.highlight = Qt.binding(function() { return Commons.Color.popups.text })
+          item.ghost = Qt.binding(function() { return Commons.Color.popups.text })
+          item.modelSize = Qt.binding(function() { return root.modelSize })
+          item.modelHeight = Qt.binding(function() { return root.modelHeight })
+          item.spinning = Qt.binding(function() { return root.popupOpen && sceneLoader.visible })
+          Qt.callLater(root.rebuild)
+        }
+      }
+
       PrintCanvas {
         id: printCanvas
         width: parent.width
-        visible: root.popupOpen && root.hasGeometry && root.printerState !== "offline"
+        visible: !root.useGpu && root.popupOpen && root.hasGeometry && root.printerState !== "offline"
         height: visible ? Style.space(240) : 0
         modelSize: root.modelSize
         modelHeight: root.modelHeight
@@ -350,6 +427,7 @@ BarWidget {
         text: root.source === "none" ? strings.t("unconfigured")
           : root.printerState === "offline" ? strings.t("offline")
           : !root.showsJob ? strings.t("no-job")
+          : root.useGpu && sceneLoader.status === Loader.Error ? strings.t("no-3d")
           : root.modelMissing ? strings.t("no-model")
           : ""
         color: root.dim

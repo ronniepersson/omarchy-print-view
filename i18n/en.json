@@ -21,5 +21,6 @@
   "tooltip.unconfigured": "3D printer: not set up",
   "state.error": "Error",
   "unconfigured": "Set \"moonrakerUrl\" for this widget in ~/.config/omarchy/shell.json (Klipper), or install spool (Creality K1).",
-  "error.code": "Printer error %1"
+  "error.code": "Printer error %1",
+  "no-3d": "The GPU view needs Qt Quick 3D (the qt6-quick3d package). Remove \"renderer\" to draw on a canvas."
 }

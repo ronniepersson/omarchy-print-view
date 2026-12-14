@@ -19,7 +19,7 @@ function utf8Length(line) {
   return n
 }
 
-function parseGcode(text) {
+function parseGcode(text, maxBands) {
   var segs = { all: [], outer: [] } // [x0, y0, z0, x1, y1, z1, offset]
   var x = 0, y = 0, z = 0, e = 0
   var absPos = true, absE = true
@@ -111,10 +111,12 @@ function parseGcode(text) {
     if (!layerZ.length || merged[i][2] !== layerZ[layerZ.length - 1]) layerZ.push(merged[i][2])
     layerOf[i] = layerZ.length - 1
   }
-  // Every `step`-th layer is drawn, as a band reaching down to the one drawn before it: about 70 bands
-  // whatever the layer height, enough for a small card and few enough to draw without a GPU.
-  var step = Math.max(1, Math.ceil(layerZ.length / 70))
+  // Every `step`-th layer is drawn, as a band reaching down to the one drawn before it. The canvas asks
+  // for about 70 bands, enough for a small card and few enough to draw without a GPU; the GPU for all.
+  var step = maxBands > 0 ? Math.max(1, Math.ceil(layerZ.length / maxBands)) : 1
   var quads = [] // x0, z0, x1, z1, yBottom, yTop, nx, nz, offset, layer
+  // Straight runs join into one band: within 15 degrees for the canvas, 3 for the GPU, so curves stay round.
+  var joinCos = maxBands > 0 ? 0.966 : 0.9986
   var open = null
   function flush() { if (open) { quads.push.apply(quads, open); open = null } }
   for (i = 0; i < merged.length; i++) {
@@ -124,10 +126,10 @@ function parseGcode(text) {
     var below = L - step >= 0 ? layerZ[L - step] : 0
     var x0 = s[0] - cx, z0 = cy - s[1], x1 = s[3] - cx, z1 = cy - s[4]
     var dx = x1 - x0, dz = z1 - z0, len = Math.sqrt(dx * dx + dz * dz) || 1
-    // Continues the open band if it starts where that ends, on the same layer, turning under 15 degrees.
+    // Continues the open band if it starts where that ends, on the same layer, turning less than joinCos allows.
     if (open && open[9] === L && open[2] === x0 && open[3] === z0) {
       var ox = open[2] - open[0], oz = open[3] - open[1], ol = Math.sqrt(ox * ox + oz * oz) || 1
-      if ((ox * dx + oz * dz) / (ol * len) > 0.966) { open[2] = x1; open[3] = z1; open[8] = s[6]; continue }
+      if ((ox * dx + oz * dz) / (ol * len) > joinCos) { open[2] = x1; open[3] = z1; open[8] = s[6]; continue }
     }
     flush()
     open = [x0, z0, x1, z1, below - mid, s[2] - mid, -dz / len, dx / len, s[6], L]
@@ -144,7 +146,7 @@ function parseGcode(text) {
 if (typeof WorkerScript !== "undefined") {
   WorkerScript.onMessage = function(msg) {
     var result
-    try { result = parseGcode(String(msg.text || "")) } catch (err) { result = { segments: 0, quads: [], layers: 0, size: [0, 0, 0] } }
+    try { result = parseGcode(String(msg.text || ""), Number(msg.maxBands) || 0) } catch (err) { result = { segments: 0, quads: [], layers: 0, size: [0, 0, 0] } }
     result.file = msg.file
     WorkerScript.sendMessage(result)
   }

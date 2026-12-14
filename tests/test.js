@@ -26,7 +26,7 @@ assert.equal(M.normalize(reply({ print_stats: { filename: "y".repeat(1000) } }),
 
 // G-code: outer walls only when features are marked, byte offsets exact, relative E
 const g = ["M83", "G1 Z0.2", ";TYPE:Inner wall", "G1 X10 Y0 E1", ";TYPE:Outer wall", "G1 X10 Y10 E1", "G1 X0 Y10 E0", "G1 X0 Y0 E1", ";TYPE:Sparse infill", "G1 X5 Y5 E1", ""].join("\n")
-const r = parseGcode(g)
+const r = parseGcode(g, 70)
 assert.equal(r.segments, 2)
 assert.equal(r.quads.length, 20) // two bands, ten numbers each
 assert.equal(g.slice(0, r.quads[8]).split("\n").at(-2), "G1 X10 Y10 E1") // byte offset of the band's last line

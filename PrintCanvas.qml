@@ -27,6 +27,7 @@ Canvas {
   onKindsChanged: requestPaint()
   onAccentChanged: requestPaint()
   onWidthChanged: requestPaint()
+  onVisibleChanged: if (visible) requestPaint()
   onHeightChanged: requestPaint()
 
   // Constant turning, so a plain step; about 30 s a turn at 15 frames a second. Still when animations are off.
