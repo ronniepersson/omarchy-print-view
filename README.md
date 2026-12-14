@@ -19,8 +19,7 @@ git clone https://github.com/ronniepersson/omarchy-print-view ~/.config/omarchy/
 omarchy bar put ronnie.print-view --section right
 ```
 
-The 3D view needs Qt Quick 3D (`sudo pacman -S qt6-quick3d`). Without it, the bar and the card still
-work, and the card tells you what is missing.
+Nothing else to install: the 3D view is drawn on a plain canvas, without Qt Quick 3D.
 
 ## Set up
 
@@ -46,7 +45,8 @@ the background, and the card tells you how to set it up.
   are not drawn.
 - **spool:** the same intervals. spool talks to the printer on your local network.
 
-G-code is parsed in a worker thread. Everything taken from the network is validated and size-limited,
+G-code is parsed in a worker thread. The card is drawn at 15 frames a second while it is open (about 6 ms a
+frame for a toolpath on an M3), and not at all while it is closed. Everything taken from the network is validated and size-limited,
 and shown as plain text.
 
 ## Try it without a printer

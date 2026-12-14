@@ -21,6 +21,5 @@
   "tooltip.unconfigured": "3D-skrivare: inte inställd",
   "state.error": "Fel",
   "unconfigured": "Ange \"moonrakerUrl\" för den här widgeten i ~/.config/omarchy/shell.json (Klipper), eller installera spool (Creality K1).",
-  "no-3d": "3D-vyn kräver Qt Quick 3D (paketet qt6-quick3d).",
   "error.code": "Skrivarfel %1"
 }

@@ -4,10 +4,8 @@
 // extrusion when it does not. Each segment carries the byte offset of the line that ends it, so the view
 // can split it at the printer's file position: what is printed and what is still to come.
 //
-// Returns, in Qt Quick 3D's axes (Y up, centred on X and Z, the model's middle height at the origin):
-//   walls: each segment as an upright band one layer high, two triangles (18 numbers) with normals,
-//   lines: each segment as a line (6 numbers),
-//   offsets: the byte offset ending each segment, layers: the layer each segment is on.
+// Returns bands for drawing (see `quads` below) in view axes: Y up, centred on X and Z, the model's middle
+// height at 0.
 
 var OUTER = /^(outer wall|external perimeter|wall-outer|perimeter-outer|ext[a-z ]*perimeter)$/i
 var MAX_SEGMENTS = 80000
@@ -96,7 +94,7 @@ function parseGcode(text) {
     var step = Math.ceil(merged.length / MAX_SEGMENTS)
     merged = merged.filter(function(_, i) { return i % step === 0 })
   }
-  if (merged.length === 0) return { segments: 0, walls: [], normals: [], lines: [], offsets: [], layers: [], size: [0, 0, 0] }
+  if (merged.length === 0) return { segments: 0, quads: [], layers: 0, size: [0, 0, 0] }
 
   var minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity, maxZ = 0
   for (i = 0; i < merged.length; i++) {
@@ -106,40 +104,47 @@ function parseGcode(text) {
     maxZ = Math.max(maxZ, s[2])
   }
   var cx = (minX + maxX) / 2, cy = (minY + maxY) / 2, mid = maxZ / 2
-  var count = merged.length
-  var walls = new Array(count * 18), normals = new Array(count * 18), lines = new Array(count * 6)
-  var offsets = new Array(count), layers = new Array(count)
-  var layer = -1, layerZ = NaN, below = 0
-  for (i = 0; i < count; i++) {
-    s = merged[i]
-    if (s[2] !== layerZ) {
-      // A new layer: its height is the step from the one below, the first layer's its own Z.
-      if (s[2] > layerZ || isNaN(layerZ)) below = isNaN(layerZ) ? 0 : layerZ
-      layerZ = s[2]; layer++
-    }
-    var h = Math.max(0.05, Math.min(1, layerZ - below))
-    var x0 = s[0] - cx, z0 = cy - s[1], x1 = s[3] - cx, z1 = cy - s[4]
-    var top = s[2] - mid, bottom = top - h
-    var dx = x1 - x0, dz = z1 - z0, l = Math.sqrt(dx * dx + dz * dz) || 1
-    var nx = -dz / l, nz = dx / l
-    var q = [x0, bottom, z0, x1, bottom, z1, x1, top, z1, x0, bottom, z0, x1, top, z1, x0, top, z0]
-    for (var k = 0; k < 18; k++) {
-      walls[i * 18 + k] = q[k]
-      normals[i * 18 + k] = k % 3 === 0 ? nx : (k % 3 === 1 ? 0 : nz)
-    }
-    lines[i * 6] = x0; lines[i * 6 + 1] = top; lines[i * 6 + 2] = z0
-    lines[i * 6 + 3] = x1; lines[i * 6 + 4] = top; lines[i * 6 + 5] = z1
-    offsets[i] = s[6]
-    layers[i] = layer
+
+  // Layers, by the order Z values appear in.
+  var layerOf = new Array(merged.length), layerZ = []
+  for (i = 0; i < merged.length; i++) {
+    if (!layerZ.length || merged[i][2] !== layerZ[layerZ.length - 1]) layerZ.push(merged[i][2])
+    layerOf[i] = layerZ.length - 1
   }
-  return { segments: count, walls: walls, normals: normals, lines: lines, offsets: offsets, layers: layers,
-           size: [maxX - minX, maxY - minY, maxZ] }
+  // Every `step`-th layer is drawn, as a band reaching down to the one drawn before it: about 70 bands
+  // whatever the layer height, enough for a small card and few enough to draw without a GPU.
+  var step = Math.max(1, Math.ceil(layerZ.length / 70))
+  var quads = [] // x0, z0, x1, z1, yBottom, yTop, nx, nz, offset, layer
+  var open = null
+  function flush() { if (open) { quads.push.apply(quads, open); open = null } }
+  for (i = 0; i < merged.length; i++) {
+    var L = layerOf[i]
+    if (L % step !== step - 1 && L !== layerZ.length - 1) { flush(); continue }
+    s = merged[i]
+    var below = L - step >= 0 ? layerZ[L - step] : 0
+    var x0 = s[0] - cx, z0 = cy - s[1], x1 = s[3] - cx, z1 = cy - s[4]
+    var dx = x1 - x0, dz = z1 - z0, len = Math.sqrt(dx * dx + dz * dz) || 1
+    // Continues the open band if it starts where that ends, on the same layer, turning under 15 degrees.
+    if (open && open[9] === L && open[2] === x0 && open[3] === z0) {
+      var ox = open[2] - open[0], oz = open[3] - open[1], ol = Math.sqrt(ox * ox + oz * oz) || 1
+      if ((ox * dx + oz * dz) / (ol * len) > 0.966) { open[2] = x1; open[3] = z1; open[8] = s[6]; continue }
+    }
+    flush()
+    open = [x0, z0, x1, z1, below - mid, s[2] - mid, -dz / len, dx / len, s[6], L]
+  }
+  flush()
+  // The normal of a merged band, from its ends.
+  for (i = 0; i < quads.length; i += 10) {
+    var qx = quads[i + 2] - quads[i], qz = quads[i + 3] - quads[i + 1], ql = Math.sqrt(qx * qx + qz * qz) || 1
+    quads[i + 6] = -qz / ql; quads[i + 7] = qx / ql
+  }
+  return { segments: merged.length, quads: quads, layers: layerZ.length, size: [maxX - minX, maxY - minY, maxZ] }
 }
 
 if (typeof WorkerScript !== "undefined") {
   WorkerScript.onMessage = function(msg) {
     var result
-    try { result = parseGcode(String(msg.text || "")) } catch (err) { result = { segments: 0, walls: [], normals: [], lines: [], offsets: [], layers: [], size: [0, 0, 0] } }
+    try { result = parseGcode(String(msg.text || "")) } catch (err) { result = { segments: 0, quads: [], layers: 0, size: [0, 0, 0] } }
     result.file = msg.file
     WorkerScript.sendMessage(result)
   }

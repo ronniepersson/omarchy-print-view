@@ -28,7 +28,11 @@ assert.equal(M.normalize(reply({ print_stats: { filename: "y".repeat(1000) } }),
 const g = ["M83", "G1 Z0.2", ";TYPE:Inner wall", "G1 X10 Y0 E1", ";TYPE:Outer wall", "G1 X10 Y10 E1", "G1 X0 Y10 E0", "G1 X0 Y0 E1", ";TYPE:Sparse infill", "G1 X5 Y5 E1", ""].join("\n")
 const r = parseGcode(g)
 assert.equal(r.segments, 2)
-assert.equal(g.slice(0, r.offsets[0]).split("\n").at(-2), "G1 X10 Y10 E1")
+assert.equal(r.quads.length, 20) // two bands, ten numbers each
+assert.equal(g.slice(0, r.quads[8]).split("\n").at(-2), "G1 X10 Y10 E1") // byte offset of the band's last line
+assert.equal(r.quads[4], -0.1); assert.equal(r.quads[5], 0.1) // one 0.2 mm layer, centred on its height
+// Straight runs on one layer join into one band
+assert.equal(parseGcode("M83\nG1 Z0.2\nG1 X1 Y0 E1\nG1 X2 Y0 E1\nG1 X3 Y0 E1\n").quads.length, 10)
 assert.equal(parseGcode("G1 X1 Y1 E1\nG1 X2 Y2 E2\nG1 X3 Y3 E2\n").segments, 2) // absolute E: the last move does not extrude
 
 // Mesh split

@@ -52,11 +52,8 @@ BarWidget {
   property real modelHeight: 0
   property var triangles: []        // mesh: flat triangles from spool
   property string meshPath: ""
-  property var pathWalls: []        // toolpath: six vertices a segment, an upright band one layer high
-  property var pathNormals: []
-  property var pathLines: []        // toolpath: two vertices a segment
-  property var pathOffsets: []      // toolpath: byte offset ending each segment
-  property var pathLayers: []       // toolpath: layer of each segment
+  property var pathQuads: []        // toolpath: bands from the worker, ten numbers each (see ToolpathWorker.js)
+  property var pathFaces: []        // toolpath: the same bands as faces for the canvas
   property real filePosition: 0
   property string loadedFile: ""    // the file the toolpath and metadata belong to
   property var fileMeta: null
@@ -205,18 +202,20 @@ BarWidget {
     })
   }
 
-  function clearToolpath() { pathWalls = []; pathNormals = []; pathLines = []; pathOffsets = []; pathLayers = [] }
+  function clearToolpath() { pathQuads = []; pathFaces = [] }
 
   WorkerScript {
     id: worker
     source: "ToolpathWorker.js"
     onMessage: function(result) {
-      if (result.file !== root.loadedFile || !Array.isArray(result.walls)) return
-      root.pathWalls = root.toVectors(result.walls)
-      root.pathNormals = root.toVectors(result.normals)
-      root.pathLines = root.toVectors(result.lines)
-      root.pathOffsets = result.offsets
-      root.pathLayers = result.layers
+      if (result.file !== root.loadedFile || !Array.isArray(result.quads)) return
+      var q = result.quads, faces = []
+      for (var i = 0; i + 9 < q.length; i += 10) {
+        faces.push({ v: [q[i], q[i + 4], q[i + 1], q[i + 2], q[i + 4], q[i + 3], q[i + 2], q[i + 5], q[i + 3], q[i], q[i + 5], q[i + 1]],
+                     n: [q[i + 6], 0, q[i + 7]] })
+      }
+      root.pathQuads = q
+      root.pathFaces = faces
       var size = result.size || [0, 0, 0]
       root.modelHeight = root.num(size[2], 1e4)
       root.modelSize = Math.max(1, root.num(size[0], 1e4), root.num(size[1], 1e4), root.modelHeight)
@@ -226,54 +225,45 @@ BarWidget {
 
   // ---- drawing --------------------------------------------------------------------------------------
 
-  function toVectors(flat) {
-    var out = new Array(Math.floor(flat.length / 3))
-    for (var i = 0, j = 0; j < out.length; i += 3, j++) out[j] = Qt.vector3d(flat[i], flat[i + 1], flat[i + 2])
-    return out
-  }
-
-  // Segments whose line ends at or before the printer's position in the file.
-  function printedSegments() {
-    var lo = 0, hi = pathOffsets.length
+  // Bands whose last line ends at or before the printer's position in the file.
+  function printedBands() {
+    var lo = 0, hi = pathFaces.length
     while (lo < hi) {
       var mid = (lo + hi) >> 1
-      if (pathOffsets[mid] <= filePosition) lo = mid + 1
+      if (pathQuads[mid * 10 + 8] <= filePosition) lo = mid + 1
       else hi = mid
     }
     return lo
   }
 
   function rebuild() {
-    var scene = sceneLoader.item
-    if (!popupOpen || !scene) return
+    if (!popupOpen) return
     if (viewKind === "toolpath") {
-      var k = showsJob ? (printerState === "finished" ? pathOffsets.length : printedSegments()) : 0
-      // The freshest layers, highlighted: the one being printed and the four below it, about a millimetre,
-      // since a single layer is too thin to see.
-      var layerStart = k
-      if (jobActive && k > 0) {
-        var lowest = pathLayers[k - 1] - 4
-        while (layerStart > 0 && pathLayers[layerStart - 1] >= lowest) layerStart--
-      }
-      scene.restAsLines = true
-      scene.printedPositions = pathWalls.slice(0, 6 * layerStart)
-      scene.printedNormals = pathNormals.slice(0, 6 * layerStart)
-      scene.currentPositions = pathWalls.slice(6 * layerStart, 6 * k)
-      scene.currentNormals = pathNormals.slice(6 * layerStart, 6 * k)
-      scene.restPositions = pathLines.slice(2 * k)
+      var n = pathFaces.length
+      var k = showsJob ? (printerState === "finished" ? n : printedBands()) : 0
+      // The freshest bands, about a millimetre: those on the newest printed layer and the four below it.
+      var fresh = jobActive && k > 0 ? pathQuads[(k - 1) * 10 + 9] - 4 : Infinity
+      var kinds = new Array(n)
+      for (var i = 0; i < n; i++) kinds[i] = i >= k ? 2 : (pathQuads[i * 10 + 9] >= fresh ? 1 : 0)
+      printCanvas.faces = pathFaces
+      printCanvas.kinds = kinds
     } else if (viewKind === "mesh" && triangles.length > 0) {
       var parts = MeshClip.split(triangles, modelHeight, showsJob ? cutHeight : 0)
-      scene.restAsLines = false
-      scene.currentPositions = []
-      scene.currentNormals = []
-      scene.printedPositions = toVectors(parts.printed.positions)
-      scene.printedNormals = toVectors(parts.printed.normals)
-      scene.restPositions = toVectors(parts.rest.positions)
-      scene.restNormals = toVectors(parts.rest.normals)
+      var faces = [], meshKinds = []
+      function add(part, kind) {
+        for (var t = 0; t + 8 < part.positions.length; t += 9) {
+          faces.push({ v: part.positions.slice(t, t + 9), n: part.normals.slice(t, t + 3) })
+          meshKinds.push(kind)
+        }
+      }
+      add(parts.printed, 0)
+      add(parts.rest, 2)
+      printCanvas.faces = faces
+      printCanvas.kinds = meshKinds
     }
   }
 
-  readonly property bool hasGeometry: viewKind === "toolpath" ? pathWalls.length > 0 : triangles.length > 0
+  readonly property bool hasGeometry: viewKind === "toolpath" ? pathFaces.length > 0 : triangles.length > 0
 
   onCutHeightChanged: if (viewKind === "mesh") rebuild()
   onPopupOpenChanged: if (popupOpen) { refresh(); rebuild() }
@@ -339,22 +329,17 @@ BarWidget {
         font.bold: true
       }
 
-      Loader {
-        id: sceneLoader
+      PrintCanvas {
+        id: printCanvas
         width: parent.width
-        active: root.popupOpen
-        visible: status === Loader.Ready && root.hasGeometry && root.printerState !== "offline"
+        visible: root.popupOpen && root.hasGeometry && root.printerState !== "offline"
         height: visible ? Style.space(240) : 0
-        source: "PrintScene.qml"
-        onLoaded: {
-          item.accent = Qt.binding(function() { return Commons.Color.accent })
-          item.ghost = Qt.binding(function() { return Commons.Color.popups.text })
-          item.highlight = Qt.binding(function() { return Commons.Color.popups.text })
-          item.modelSize = Qt.binding(function() { return root.modelSize })
-          item.modelHeight = Qt.binding(function() { return root.modelHeight })
-          item.spinning = Qt.binding(function() { return root.popupOpen && sceneLoader.visible })
-          root.rebuild()
-        }
+        modelSize: root.modelSize
+        modelHeight: root.modelHeight
+        spinning: root.popupOpen
+        accent: Commons.Color.accent
+        highlight: Commons.Color.popups.text
+        ghost: Commons.Color.popups.text
       }
 
       Text {
@@ -365,7 +350,6 @@ BarWidget {
         text: root.source === "none" ? strings.t("unconfigured")
           : root.printerState === "offline" ? strings.t("offline")
           : !root.showsJob ? strings.t("no-job")
-          : sceneLoader.status === Loader.Error ? strings.t("no-3d")
           : root.modelMissing ? strings.t("no-model")
           : ""
         color: root.dim
