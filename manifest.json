@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "ronnie.print-view",
   "name": "Print view",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "author": "ronnie",
   "description": "Shows a 3D printer's progress in the bar and the print in 3D: real toolpaths for Klipper (Moonraker), the model filled to the current layer for Creality K1 (spool)",
   "kinds": [

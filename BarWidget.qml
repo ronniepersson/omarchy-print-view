@@ -61,6 +61,13 @@ BarWidget {
   property var fileMeta: null
   property bool popupOpen: false
 
+  // The card shows the print in 3D ("model") or the printer's camera ("camera"), which spool provides.
+  property string view: setting("view", "model") === "camera" ? "camera" : "model"
+  readonly property bool hasCamera: source === "spool" && printerState !== "offline"
+  readonly property bool showsCamera: hasCamera && view === "camera"
+  property string cameraFrame: ""
+  property bool cameraFailed: false
+
   readonly property bool jobActive: printerState === "printing" || printerState === "paused"
   readonly property bool showsJob: jobActive || printerState === "finished"
   readonly property real cutHeight: totalLayers > 0 ? modelHeight * Math.min(1, currentLayer / totalLayers) : 0
@@ -72,6 +79,7 @@ BarWidget {
   IpcHandler {
     target: "ronnie.print-view"
     function toggle(): void { root.popupOpen = !root.popupOpen }
+    function view(name: string): void { if (name === "model" || name === "camera") root.view = name }
   }
 
   Commons.Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
@@ -153,6 +161,20 @@ BarWidget {
     onLoaded: root.readMesh(text())
     onLoadFailed: root.readMesh("")
   }
+
+  // The camera, only while it is on show. spool prints the path of each new frame.
+  Process {
+    id: cameraProc
+    command: [root.spoolPath, "printer", "camera", "--stream", "--fps", "12"]
+    running: root.popupOpen && root.showsCamera && !root.cameraFailed
+    stdout: SplitParser {
+      onRead: function(line) { if (/^\/[^\n]{1,300}\.jpg$/.test(line)) root.cameraFrame = line }
+    }
+    // It runs until stopped, so an end while it is wanted is a failure: say so, and try again.
+    onExited: if (root.popupOpen && root.showsCamera) { root.cameraFailed = true; cameraRetry.restart() }
+  }
+  Timer { id: cameraRetry; interval: 5000; onTriggered: root.cameraFailed = false }
+  onShowsCameraChanged: { cameraFrame = ""; cameraFailed = false }
 
   // ---- Moonraker: Klipper ---------------------------------------------------------------------------
 
@@ -341,7 +363,7 @@ BarWidget {
   readonly property bool hasGeometry: viewKind === "toolpath" ? pathFaces.length > 0 : triangles.length > 0
 
   onCutHeightChanged: if (viewKind === "mesh") rebuild()
-  onPopupOpenChanged: if (popupOpen) { refresh(); Qt.callLater(rebuild) }
+  onPopupOpenChanged: if (!popupOpen) { cameraFrame = ""; cameraFailed = false } else { refresh(); Qt.callLater(rebuild) }
   // The other renderer wants the toolpath at another detail: fetch it again.
   onUseGpuChanged: { loadedFile = ""; clearToolpath(); refresh() }
   onSourceChanged: { printerState = "offline"; loadedFile = ""; clearToolpath(); triangles = []; meshPath = ""; refresh() }
@@ -386,7 +408,7 @@ BarWidget {
     bar: root.bar
     owner: root
     open: root.popupOpen
-    contentWidth: popup.fittedContentWidth(Style.space(300))
+    contentWidth: popup.fittedContentWidth(Style.space(root.showsCamera ? 480 : 300))
     contentHeight: popup.fittedContentHeight(column.implicitHeight)
 
     Column {
@@ -406,11 +428,55 @@ BarWidget {
         font.bold: true
       }
 
+      ButtonGroup {
+        visible: root.hasCamera
+        options: [
+          { value: "model", label: strings.t("view.model") },
+          { value: "camera", label: strings.t("view.camera") }
+        ]
+        value: root.view
+        foreground: Commons.Color.popups.text
+        background: Commons.Color.popups.background
+        fontFamily: root.fontFamily
+        fontSize: Style.font.bodySmall
+        onChanged: function(value) { root.view = value }
+      }
+
+      Rectangle {
+        visible: root.showsCamera
+        width: parent.width
+        height: visible ? Math.round(width * 9 / 16) : 0
+        color: "black"
+        radius: Style.cornerRadius
+        Image {
+          anchors.fill: parent
+          source: root.cameraFrame === "" ? "" : "file://" + root.cameraFrame
+          fillMode: Image.PreserveAspectFit
+          asynchronous: true
+          cache: false
+          retainWhileLoading: true
+        }
+        Text {
+          anchors.centerIn: parent
+          width: parent.width - Style.space(24)
+          visible: root.cameraFrame === "" || root.cameraFailed
+          horizontalAlignment: Text.AlignHCenter
+          textFormat: Text.PlainText
+          wrapMode: Text.Wrap
+          text: root.cameraFailed ? strings.t("camera.failed") : strings.t("camera.connecting")
+          color: "white"
+          style: Text.Outline
+          styleColor: "black"
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+        }
+      }
+
       Loader {
         id: sceneLoader
         width: parent.width
-        active: root.popupOpen && root.useGpu
-        visible: root.useGpu && status === Loader.Ready && root.hasGeometry && root.printerState !== "offline"
+        active: root.popupOpen && root.useGpu && !root.showsCamera
+        visible: root.useGpu && !root.showsCamera && status === Loader.Ready && root.hasGeometry && root.printerState !== "offline"
         height: visible ? Style.space(240) : 0
         source: "PrintScene.qml"
         onLoaded: {
@@ -427,7 +493,7 @@ BarWidget {
       PrintCanvas {
         id: printCanvas
         width: parent.width
-        visible: !root.useGpu && root.popupOpen && root.hasGeometry && root.printerState !== "offline"
+        visible: !root.useGpu && !root.showsCamera && root.popupOpen && root.hasGeometry && root.printerState !== "offline"
         height: visible ? Style.space(240) : 0
         modelSize: root.modelSize
         modelHeight: root.modelHeight
@@ -445,6 +511,7 @@ BarWidget {
         text: root.source === "none" ? strings.t("unconfigured")
           : root.printerState === "offline" ? strings.t("offline")
           : !root.showsJob ? strings.t("no-job")
+          : root.showsCamera ? ""
           : root.useGpu && sceneLoader.status === Loader.Error ? strings.t("no-3d")
           : root.modelMissing ? strings.t("no-model")
           : ""

@@ -22,5 +22,9 @@
   "state.error": "Fel",
   "unconfigured": "Ange \"moonrakerUrl\" för den här widgeten i ~/.config/omarchy/shell.json (Klipper), eller installera spool (Creality K1).",
   "error.code": "Skrivarfel %1",
-  "no-3d": "GPU-vyn kräver Qt Quick 3D (paketet qt6-quick3d). Ta bort \"renderer\" för att rita på en canvas."
+  "no-3d": "GPU-vyn kräver Qt Quick 3D (paketet qt6-quick3d). Ta bort \"renderer\" för att rita på en canvas.",
+  "view.model": "3D",
+  "view.camera": "Kamera",
+  "camera.connecting": "Ansluter till kameran…",
+  "camera.failed": "Ingen bild från kameran. Försöker igen…"
 }
